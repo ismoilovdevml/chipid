@@ -18,6 +18,35 @@ final class MrzTests: XCTestCase {
         XCTAssertTrue(m.compositeValid)
     }
 
+    func testParsesTd2Specimen() throws {
+        // ICAO Doc 9303 part 6 specimen.
+        let m = try XCTUnwrap(Mrz.find(["I<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<", "D231458907UTO7408122F1204159<<<<<<<6"]))
+        XCTAssertEqual(m.format, .td2)
+        XCTAssertEqual(m.documentNumber, "D23145890")
+        XCTAssertEqual(m.dateOfBirth, "740812")
+        XCTAssertEqual(m.dateOfExpiry, "120415")
+        XCTAssertEqual(m.nationality, "UTO")
+        XCTAssertEqual(m.surname, "ERIKSSON")
+        XCTAssertTrue(m.compositeValid)
+    }
+
+    func testParsesTd1WithDocumentNumberLongerThanNine() throws {
+        // ICAO Doc 9303 part 5: D23145890734, '<' in the check digit position, the rest and its
+        // check digit (9) in the optional data.
+        let m = try XCTUnwrap(Mrz.find(["I<UTOD23145890<7349<<<<<<<<<<<", "7408122F1204159UTO<<<<<<<<<<<6", td1[2]]))
+        XCTAssertEqual(m.format, .td1)
+        XCTAssertEqual(m.documentNumber, "D23145890734")
+        XCTAssertTrue(m.compositeValid)
+        XCTAssertEqual(m.accessKey.mrzInformation, "D231458907349" + "7408122" + "1204159")
+    }
+
+    func testParsesTd2WithDocumentNumberLongerThanNine() throws {
+        let m = try XCTUnwrap(Mrz.find(["I<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<", "X12345678<UTO7408122F1204159908<<<<6"]))
+        XCTAssertEqual(m.format, .td2)
+        XCTAssertEqual(m.documentNumber, "X1234567890")
+        XCTAssertTrue(m.compositeValid)
+    }
+
     func testParsesTd1Specimen() throws {
         let m = try XCTUnwrap(Mrz.find(td1))
         XCTAssertEqual(m.format, .td1)

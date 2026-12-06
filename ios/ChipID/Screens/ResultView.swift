@@ -12,16 +12,19 @@ struct ResultView: View {
         let userAnchor = m.trust?.isUserAdded(pa.csca) == true
         let signature = combine(pa.dataGroupHashes, pa.sodSignature)
         let flags = ReportModel.signerFlags(r)
-        let foreignSigner = flags.countryMatches == false
-        let verdict: Check = pa.overall == .fail || r.chipGenuine == .fail ? .fail
-            : (pa.overall == .unknown || userAnchor || flags.testPki || foreignSigner) ? .unknown : .pass
+        let outcome = ReportModel.verdict(r, userAnchor: userAnchor)
+        let verdict = outcome.check
         let country = ReportModel.signerCountry(r)
         let issuing = r.dg1.map { Countries.name($0.issuingState) } ?? country
-        let warning: (String, String)? = verdict != .unknown ? nil
-            : flags.testPki ? ("Signed with a test certificate", "The chip data is intact but signed by a development certificate (\(flags.organisation ?? "?")), not by an authority of \(issuing). Its origin cannot be confirmed.")
-            : foreignSigner ? ("Signed by another country", "The signer belongs to \(country), but the document is issued by \(issuing).")
-            : userAnchor ? ("Verified with a certificate you added", "It is not from the verified master list. Trust this only if you know where that certificate came from.")
-            : nil
+        let warning: (String, String)? = switch outcome.reason {
+        case .none: nil
+        case .testPki: ("Signed with a test certificate", "The chip data is intact but signed by a development certificate (\(flags.organisation ?? "?")), not by an authority of \(issuing). Its origin cannot be confirmed.")
+        case .foreignSigner: ("Signed by another country", "The signer belongs to \(country), but the document is issued by \(issuing).")
+        case .userAnchor: ("Verified with a certificate you added", "It is not from the verified master list. Trust this only if you know where that certificate came from.")
+        case .issuerUnverified: nil
+        case .noCloneCheck: ("Data genuine, chip not proven", "The data is signed by \(country), but this chip did not prove it is not a copy (no Chip or Active Authentication).")
+        case .expired: ("Genuine, but expired", "The document expired on \(r.dg1.map { ReportModel.date($0.dateOfExpiry) } ?? "?").")
+        }
 
         ScreenFrame(gap: 18) {
             TopBar(title: "Result") {
@@ -43,7 +46,7 @@ struct ResultView: View {
                          : r.chipGenuine == .unknown ? "Clone check not offered by this chip" : "Chip is not a copy (Chip Auth)",
                          check: r.chipGenuine)
                 Divider().overlay(C.divider)
-                let cc = pa.dsc?.issuerCountry ?? r.dg1?.issuingState ?? "?"
+                let cc = ReportModel.signerCountryCode(r) ?? r.dg1?.issuingState ?? "?"
                 CheckRow(text: userAnchor ? "Chain of trust: certificate you added (\(cc))" : "Chain of trust: CSCA (\(cc))",
                          check: userAnchor && pa.cscaChain == .pass ? .unknown : pa.cscaChain) { m.route = .details }
             }

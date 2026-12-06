@@ -5,7 +5,7 @@ import PackageDescription
 
 let package = Package(
     name: "NFCPassportReader",
-    platforms: [.iOS("15.0")],
+    platforms: [.iOS("15.0"), .macOS("13.0")],
     products: [
         .library(name: "NFCPassportReader", targets: ["NFCPassportReader"]),
     ],
@@ -14,5 +14,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "NFCPassportReader", dependencies: [.product(name: "OpenSSL", package: "OpenSSL-Package")]),
+        // ChipID tests for its own additions only; they run on macOS (`swift test`).
+        .testTarget(name: "NFCPassportReaderTests", dependencies: ["NFCPassportReader"]),
     ]
 )

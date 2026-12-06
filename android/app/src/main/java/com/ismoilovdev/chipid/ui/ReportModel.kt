@@ -4,6 +4,7 @@ import com.ismoilovdev.chipid.core.Check
 import com.ismoilovdev.chipid.core.Countries
 import com.ismoilovdev.chipid.core.MasterList
 import com.ismoilovdev.chipid.core.SignerCheck
+import com.ismoilovdev.chipid.core.Verdict
 import com.ismoilovdev.chipid.reader.ReadReport
 import com.ismoilovdev.chipid.reader.hex
 import java.text.SimpleDateFormat
@@ -18,11 +19,16 @@ object ReportModel {
         security(r), person(r), document(r), additional(r), dsc(r), technical(r),
     )
 
+    /**
+     * Country of the signer: the trusted CSCA's own C= when the chain verified (the DSC's issuer
+     * name is only a claim inside the certificate), otherwise the DSC issuer's.
+     */
+    fun signerCountryCode(r: ReadReport): String? =
+        r.passive.csca?.subjectX500Principal?.let { MasterList.country(it) }
+            ?: r.passive.dsc?.issuerX500Principal?.let { MasterList.country(it) }
+
     /** "Germany" for the CSCA that signed this document, or the MRZ issuing state. */
-    fun signerCountry(r: ReadReport): String {
-        val cc = r.passive.dsc?.issuerX500Principal?.let { MasterList.country(it) }
-        return Countries.name(cc ?: r.mrz?.issuingState ?: "?")
-    }
+    fun signerCountry(r: ReadReport): String = Countries.name(signerCountryCode(r) ?: r.mrz?.issuingState ?: "?")
 
     /** Signer sanity: vendor/test PKI, and whether its country is the issuing state. */
     class SignerFlags(val testPki: Boolean, val organisation: String?, val countryMatches: Boolean?, val signerCountry: String?)
@@ -32,8 +38,16 @@ object ReportModel {
         val dns = dsc.subjectX500Principal.name + "," + dsc.issuerX500Principal.name
         val test = SignerCheck.looksLikeTestPki(dns, dsc.notBefore, dsc.notAfter)
         val org = Regex("""(?:^|,)\s*O=([^,]+)""").find(dsc.issuerX500Principal.name)?.groupValues?.get(1)
-        val cc = MasterList.country(dsc.issuerX500Principal)
+        val cc = signerCountryCode(r)
         return SignerFlags(test, org, r.mrz?.let { SignerCheck.countryMatches(it.issuingState, cc) }, cc)
+    }
+
+    fun isExpired(r: ReadReport): Boolean = r.mrz?.let { Verdict.isExpired(it.dateOfExpiry) } == true
+
+    /** The headline verdict; [userAnchor]: the chain ends at a certificate the user added. */
+    fun verdict(r: ReadReport, userAnchor: Boolean): Verdict.Outcome {
+        val f = signerFlags(r)
+        return Verdict.decide(r.passive.overall, r.chipGenuine, userAnchor, f.testPki, f.countryMatches == false, isExpired(r))
     }
 
     /** Name as printed in the MRZ; may be truncated to fit the zone (ICAO 9303 part 3, 4.6). */
@@ -79,6 +93,9 @@ object ReportModel {
                 }
                 f.countryMatches?.let { ok ->
                     add(Row("Signer country = issuing state", "${r.mrz?.issuingState} vs ${f.signerCountry}", if (ok) Check.PASS else Check.FAIL))
+                }
+                if (r.withheldKeyFiles.isNotEmpty()) {
+                    add(Row("Clone-protection files withheld", r.withheldKeyFiles.joinToString { "DG$it" } + " listed in EF.SOD, not returned by the chip", Check.FAIL))
                 }
                 add(Row("Chip Authentication", r.chipAuth.detail, r.chipAuth.check))
                 add(
@@ -126,7 +143,7 @@ object ReportModel {
                 Row("Type", "${m.documentCode} (${if (m.documentCode.startsWith("P")) "passport" else "identity card"})"),
                 Row("Number", m.documentNumber),
                 Row("Issuing state", "${Countries.name(m.issuingState)} (${m.issuingState})"),
-                Row("Date of expiry", date(m.dateOfExpiry)),
+                Row("Date of expiry", date(m.dateOfExpiry) + if (isExpired(r)) " (expired)" else "", if (isExpired(r)) Check.FAIL else null),
                 r.dg12?.issuingAuthority?.let { Row("Issuing authority", it) },
                 r.dg12?.dateOfIssue?.let { Row("Date of issue", date8(it)!!) },
                 r.passive.ldsVersion?.let { Row("LDS version", it) },

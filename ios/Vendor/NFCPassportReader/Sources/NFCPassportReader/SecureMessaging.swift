@@ -110,126 +110,35 @@ public class SecureMessaging {
         return newAPDU
     }
 
-    /// Unprotect the APDU following the iso7816 specification
+    /// Unprotect the APDU following the iso7816 specification.
+    /// ChipID: parsing and MAC verification live in ProtectedResponse (see CHANGES.md).
     func unprotect(rapdu : ResponseAPDU ) throws -> ResponseAPDU {
-        var needCC = false
-        var do87 : [UInt8] = []
-        var do87Data : [UInt8] = []
-        var do99 : [UInt8] = []
-        //var do8e : [UInt8] = []
-        var offset = 0
-        
         self.ssc = self.incSSC()
         let paddedSSC = algoName == .DES ? self.ssc : [UInt8](repeating: 0, count: 8) + ssc
-        Logger.secureMessaging.debug("\tIncrement SSC with 1")
-        Logger.secureMessaging.debug("\t\tSSC: \(binToHexRep(self.ssc))")
-                
-        // Check for a SM error
+
+        // An error status word is not protected (ICAO 9303 part 11, 9.8.6); pass it on as is.
         if(rapdu.sw1 != 0x90 || rapdu.sw2 != 0x00) {
             return rapdu
         }
 
-        let rapduBin = rapdu.data + [rapdu.sw1, rapdu.sw2]
-        Logger.secureMessaging.debug("Receive response APDU of MRTD's chip")
-        Logger.secureMessaging.debug("\tRAPDU: \(binToHexRep(rapduBin))")
-        
-        // DO'87'
-        // Mandatory if data is returned, otherwise absent
-        if rapduBin[0] == 0x87 {
-            let (encDataLength, o) = try asn1Length([UInt8](rapduBin[1...]))
-            offset = 1 + o
-            
-            if rapduBin[offset] != 0x1 {
-                throw NFCPassportReaderError.D087Malformed
-            }
-            
-            do87 = [UInt8](rapduBin[0 ..< offset + Int(encDataLength)])
-            do87Data = [UInt8](rapduBin[offset+1 ..< offset + Int(encDataLength)])
-            offset += Int(encDataLength)
-            needCC = true
-        }
-        
-        //DO'99'
-        // Mandatory, only absent if SM error occurs
-        guard rapduBin.count >= offset + 5 else {
-            Logger.secureMessaging.error("size error")
-            let returnSw1 = (rapduBin.count >= offset+3) ? rapduBin[offset+2] : 0;
-            let returnSw2 = (rapduBin.count >= offset+4) ? rapduBin[offset+3] : 0;
-            return ResponseAPDU(data: [], sw1: returnSw1, sw2: returnSw2);
-        }
+        let opened = try ProtectedResponse.open(rapdu.data + [rapdu.sw1, rapdu.sw2], paddedSSC: paddedSSC, ksmac: self.ksmac, algorithm: algoName)
 
-        do99 = [UInt8](rapduBin[offset..<offset+4])
-        let sw1 = rapduBin[offset+2]
-        let sw2 = rapduBin[offset+3]
-        offset += 4
-        needCC = true
-        
-        if do99[0] != 0x99 && do99[1] != 0x02 {
-            //SM error, return the error code
-            return ResponseAPDU(data: [], sw1: sw1, sw2: sw2)
-        }
-        
-        // DO'8E'
-        //Mandatory if DO'87' and/or DO'99' is present
-        if rapduBin[offset] == 0x8E {
-            let ccLength : Int = Int(binToHex(rapduBin[offset+1]))
-            let CC = [UInt8](rapduBin[offset+2 ..< offset+2+ccLength])
-            // do8e = [UInt8](rapduBin[offset ..< offset+2+ccLength])
-            
-            // CheckCC
-            var tmp = ""
-            if do87.count > 0 {
-                tmp += " DO'87"
-            }
-            if do99.count > 0 {
-                tmp += " DO'99"
-            }
-            Logger.secureMessaging.debug("Verify RAPDU CC by computing MAC of \(tmp)")
-            
-            let K = pad(paddedSSC + do87 + do99, blockSize:padLength)
-            Logger.secureMessaging.debug("\tConcatenate SSC and \(tmp) and add padding")
-            Logger.secureMessaging.debug("\t\tK: \(binToHexRep(K))")
-            
-            Logger.secureMessaging.debug("\tCompute MAC with KSmac")
-            var CCb = mac(algoName: algoName, key: self.ksmac, msg: K)
-            if CCb.count > 8 {
-                CCb = [UInt8](CC[0..<8])
-            }
-            Logger.secureMessaging.debug("\t\tCC: \(binToHexRep(CCb))")
-            
-            let res = (CC == CCb)
-            Logger.secureMessaging.debug("\tCompare CC with data of DO'8E of RAPDU")
-            Logger.secureMessaging.debug("\t\t\(binToHexRep(CC))  == \(binToHexRep(CCb)) ? \(res)")
-            
-            if !res {
-                throw NFCPassportReaderError.InvalidResponseChecksum
-            }
-        }
-        else if needCC {
-            throw NFCPassportReaderError.MissingMandatoryFields
-        }
-        
         var data : [UInt8] = []
-        if do87Data.count > 0 {
-            
+        if !opened.encrypted.isEmpty {
+            guard opened.encrypted.count % padLength == 0 else { throw NFCPassportReaderError.D087Malformed }
             let dec : [UInt8]
             if algoName == .DES {
-                dec = tripleDESDecrypt(key: self.ksenc, message: do87Data, iv: [0,0,0,0,0,0,0,0])
+                dec = tripleDESDecrypt(key: self.ksenc, message: opened.encrypted, iv: [0,0,0,0,0,0,0,0])
             } else {
                 // for AES the IV is the ssc with AES/EBC/NOPADDING
                 let paddedssc = [UInt8](repeating: 0, count: 8) + ssc
                 let iv = AESECBEncrypt(key: ksenc, message: paddedssc)
-                dec = AESDecrypt(key: self.ksenc, message: do87Data, iv: iv)
+                dec = AESDecrypt(key: self.ksenc, message: opened.encrypted, iv: iv)
             }
-
-            // There is a payload
+            guard dec.contains(where: { $0 != 0 }) else { throw NFCPassportReaderError.D087Malformed }
             data = unpad(dec)
-            Logger.secureMessaging.debug("Decrypt data of DO'87 with KSenc")
-            Logger.secureMessaging.debug("\tDecryptedData: \(binToHexRep(data))")
         }
-        
-        Logger.secureMessaging.debug("Unprotected APDU: [\(binToHexRep(data))] \(binToHexRep(sw1)) \(binToHexRep(sw2))" )
-        return ResponseAPDU(data: data, sw1: sw1, sw2: sw2)
+        return ResponseAPDU(data: data, sw1: opened.sw1, sw2: opened.sw2)
     }
 
     func maskClassAndPad(apdu : NFCISO7816APDU ) -> [UInt8] {

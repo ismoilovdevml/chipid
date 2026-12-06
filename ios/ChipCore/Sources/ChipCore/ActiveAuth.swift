@@ -60,10 +60,17 @@ public enum ActiveAuth {
             }
             block = flipped
         }
-        // The representative is one byte shorter than the modulus (top bit below the modulus).
-        while block.first == 0 { block.removeFirst() }
-        guard block.count > 2, block[0] & 0xC0 == 0x40 else {
+        // The representative fills the modulus: at most one leading zero byte (when the modulus is
+        // a whole number of bytes the header sits in the first byte). A shorter block would let a
+        // small-exponent forgery pass, so it is rejected rather than stripped.
+        let modulusBytes = Int(EVP_PKEY_get_size(key))
+        if block.count == modulusBytes, block.first == 0 { block.removeFirst() }
+        guard block.count >= modulusBytes - 1, block.count > 2, block[0] & 0xC0 == 0x40 else {
             return Result(check: .fail, algorithm: alg, digest: nil, detail: "bad ISO 9796-2 header")
+        }
+        // Header nibble 0xA: no padding. 0xB: padding bytes 0xBB… ending in 0xBA.
+        guard let start = paddingEnd(block) else {
+            return Result(check: .fail, algorithm: alg, digest: nil, detail: "bad ISO 9796-2 padding")
         }
         let trailer: Int, trailerLen: Int
         if block.last == 0xBC {
@@ -75,15 +82,26 @@ public enum ActiveAuth {
             return Result(check: .fail, algorithm: alg, digest: nil, detail: String(format: "unknown trailer %04X", trailer))
         }
         let hashLen = (try? Digest.hash(md, []))?.count ?? 0
-        // The recovered message starts after the first byte whose low nibble is 0xA (header + padding).
-        guard let start = block.firstIndex(where: { $0 & 0x0F == 0x0A }).map({ $0 + 1 }),
-              block.count - trailerLen - hashLen > start else {
+        guard block.count - trailerLen - hashLen > start else {
             return Result(check: .fail, algorithm: alg, digest: name, detail: "no recoverable message")
         }
         let m1 = Array(block[start..<(block.count - trailerLen - hashLen)])
         let d = Array(block[(block.count - trailerLen - hashLen)..<(block.count - trailerLen)])
         let ok = (try? Digest.hash(md, m1 + challenge)) == d
         return Result(check: ok ? .pass : .fail, algorithm: alg, digest: name, detail: ok ? nil : "hash mismatch")
+    }
+
+    /// Index of the first recovered-message byte: after the header byte (low nibble 0xA), or after
+    /// the run of 0xBB bytes and the closing 0xBA when the header's low nibble is 0xB.
+    static func paddingEnd(_ block: [UInt8]) -> Int? {
+        switch block[0] & 0x0F {
+        case 0x0A: return 1
+        case 0x0B:
+            var i = 1
+            while i < block.count, block[i] == 0xBB { i += 1 }
+            return i < block.count && block[i] == 0xBA ? i + 1 : nil
+        default: return nil
+        }
     }
 
     /// s^e mod n, left-padded to the modulus length.

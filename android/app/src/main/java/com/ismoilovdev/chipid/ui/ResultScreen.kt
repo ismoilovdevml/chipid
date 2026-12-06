@@ -41,7 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.ismoilovdev.chipid.R
 import com.ismoilovdev.chipid.core.Check
 import com.ismoilovdev.chipid.core.Countries
-import com.ismoilovdev.chipid.core.MasterList
+import com.ismoilovdev.chipid.core.Verdict
 import com.ismoilovdev.chipid.core.combine
 import com.ismoilovdev.chipid.reader.ReadReport
 
@@ -51,12 +51,8 @@ fun ResultScreen(r: ReadReport, userAnchor: Boolean, onClose: () -> Unit, onNew:
     val pa = r.passive
     val signature = combine(pa.dataGroupHashes, pa.sodSignature)
     val flags = ReportModel.signerFlags(r)
-    val foreignSigner = flags.countryMatches == false
-    val verdict = when {
-        pa.overall == Check.FAIL || r.chipGenuine == Check.FAIL -> Check.FAIL
-        pa.overall == Check.UNKNOWN || userAnchor || flags.testPki || foreignSigner -> Check.UNKNOWN
-        else -> Check.PASS
-    }
+    val outcome = ReportModel.verdict(r, userAnchor)
+    val verdict = outcome.check
     val country = ReportModel.signerCountry(r)
     val issuing = r.mrz?.let { Countries.name(it.issuingState) } ?: country
 
@@ -73,12 +69,15 @@ fun ResultScreen(r: ReadReport, userAnchor: Boolean, onClose: () -> Unit, onNew:
         )
         Banner(
             verdict,
-            when {
-                verdict != Check.UNKNOWN -> null
-                flags.testPki -> stringResource(R.string.verdict_test) to stringResource(R.string.verdict_test_sub, flags.organisation ?: "?", issuing)
-                foreignSigner -> stringResource(R.string.verdict_foreign) to stringResource(R.string.verdict_foreign_sub, country, issuing)
-                userAnchor -> stringResource(R.string.verdict_user) to stringResource(R.string.verdict_user_sub)
-                else -> stringResource(R.string.verdict_unknown) to stringResource(R.string.verdict_unknown_sub, country)
+            when (outcome.reason) {
+                Verdict.Reason.NONE -> null
+                Verdict.Reason.TEST_PKI -> stringResource(R.string.verdict_test) to stringResource(R.string.verdict_test_sub, flags.organisation ?: "?", issuing)
+                Verdict.Reason.FOREIGN_SIGNER -> stringResource(R.string.verdict_foreign) to stringResource(R.string.verdict_foreign_sub, country, issuing)
+                Verdict.Reason.USER_ANCHOR -> stringResource(R.string.verdict_user) to stringResource(R.string.verdict_user_sub)
+                Verdict.Reason.ISSUER_UNVERIFIED -> stringResource(R.string.verdict_unknown) to stringResource(R.string.verdict_unknown_sub, country)
+                Verdict.Reason.NO_CLONE_CHECK -> stringResource(R.string.verdict_noclone) to stringResource(R.string.verdict_noclone_sub, country)
+                Verdict.Reason.EXPIRED -> stringResource(R.string.verdict_expired) to
+                    stringResource(R.string.verdict_expired_sub, r.mrz?.let { ReportModel.date(it.dateOfExpiry) } ?: "?")
             },
             country,
         )
@@ -104,7 +103,7 @@ fun ResultScreen(r: ReadReport, userAnchor: Boolean, onClose: () -> Unit, onNew:
                 r.chipGenuine,
             )
             HorizontalDivider(color = C.divider)
-            val cc = pa.dsc?.issuerX500Principal?.let { MasterList.country(it) } ?: r.mrz?.issuingState ?: "?"
+            val cc = ReportModel.signerCountryCode(r) ?: r.mrz?.issuingState ?: "?"
             CheckRow(stringResource(if (userAnchor) R.string.check_chain_user else R.string.check_chain, cc), if (userAnchor && pa.cscaChain == Check.PASS) Check.UNKNOWN else pa.cscaChain, onClick = onDetails)
         }
     }

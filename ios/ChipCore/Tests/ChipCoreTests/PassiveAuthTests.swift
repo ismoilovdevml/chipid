@@ -115,3 +115,114 @@ final class ActiveAuthTests: XCTestCase {
         XCTAssertEqual(r.check, .fail)
     }
 }
+
+final class PassiveAuthAttackTests: XCTestCase {
+    let dg1 = BcFixtures.bytes("dg1")
+    let dg2 = BcFixtures.bytes("dg2")
+
+    /// A CSCA of XX (trusted) signs a DSC whose issuer name claims Utopia's CSCA: the key
+    /// identifiers link it and its signature verifies, but XX does not speak for Utopia.
+    func testForeignCscaCannotVouchForAnotherCountry() {
+        let r = PassiveAuth.verify(sod: BcFixtures.bytes("foreignSod"), dataGroups: [1: dg1, 2: dg2], anchors: [BcFixtures.cert("foreignCsca")])
+        XCTAssertEqual(r.sodSignature, .pass)
+        XCTAssertEqual(r.cscaChain, .fail)
+        XCTAssertTrue(r.errors.contains { $0.contains("issuer country UT") && $0.contains("CSCA of XX") }, "\(r.errors)")
+    }
+
+    func testAnchorWhoseKeyUsageForbidsCertificateSigningIsIgnored() {
+        let r = PassiveAuth.verify(sod: BcFixtures.bytes("sod"), dataGroups: [1: dg1, 2: dg2], anchors: [BcFixtures.cert("noCertSignCsca")])
+        XCTAssertEqual(r.cscaChain, .unknown)
+    }
+
+    func testSignedContentOfAnotherTypeIsNotAnSod() {
+        let r = PassiveAuth.verify(sod: BcFixtures.bytes("dataContentSod"), dataGroups: [1: dg1, 2: dg2], anchors: [BcFixtures.cert("csca")])
+        XCTAssertEqual(r.overall, .fail)
+        XCTAssertTrue(r.errors.contains { $0.contains("not an LDSSecurityObject") }, "\(r.errors)")
+    }
+
+    /// EF.SOD, DG1 and DG2 copied onto a blank card that answers "file not found" for DG15:
+    /// every signature verifies, and the withheld file is what gives the clone away.
+    func testCloneThatHidesDg15IsCaught() {
+        let read = [1: dg1, 2: dg2]
+        let pa = PassiveAuth.verify(sod: BcFixtures.bytes("dg15Sod"), dataGroups: read, anchors: [BcFixtures.cert("csca")])
+        XCTAssertEqual(pa.overall, .pass)
+        let report = ReadReport(accessProtocol: "BAC", paceNote: nil, cardAccess: nil, sod: BcFixtures.bytes("dg15Sod"), dataGroups: read,
+                                notRead: [15: "File not found"], passive: pa, chipAuth: ChipAuthOutcome(.skipped, "No DG14"),
+                                activeAuth: nil, tagInfo: [], millis: 0, log: [])
+        XCTAssertEqual(report.withheldKeyFiles, [15])
+        XCTAssertEqual(report.chipGenuine, .fail)
+        XCTAssertEqual(ReportModel.verdict(report, userAnchor: false).check, .fail)
+    }
+}
+
+final class SyntheticMasterListTests: XCTestCase {
+    func testPinnedListIsTrusted() throws {
+        let ml = try MasterList.parse(BcFixtures.bytes("ml"), pinnedRoots: [BcFixtures.all["mlPin"]!])
+        XCTAssertTrue(ml.signatureValid)
+        XCTAssertTrue(ml.signerTrusted)
+        XCTAssertEqual(ml.countries(), ["DE", "FR"])
+    }
+
+    func testPinnedSignatureOverOtherContentIsNotAMasterList() throws {
+        let ml = try MasterList.parse(BcFixtures.bytes("dataContentMl"), pinnedRoots: [BcFixtures.all["mlPin"]!])
+        XCTAssertTrue(ml.signatureValid)
+        XCTAssertFalse(ml.signerTrusted)
+    }
+}
+
+final class ActiveAuthPaddingTests: XCTestCase {
+    func testIso9796PaddingIsValidated() {
+        XCTAssertEqual(ActiveAuth.paddingEnd([0x6A, 0x01, 0x02]), 1)
+        XCTAssertEqual(ActiveAuth.paddingEnd([0x6B, 0xBB, 0xBB, 0xBA, 0x01]), 4)
+        XCTAssertEqual(ActiveAuth.paddingEnd([0x6B, 0xBA, 0x01]), 2)
+        XCTAssertNil(ActiveAuth.paddingEnd([0x6B, 0xBB, 0x00, 0xBA, 0x01]))
+        XCTAssertNil(ActiveAuth.paddingEnd([0x6B, 0xBB, 0xBB]))
+        XCTAssertNil(ActiveAuth.paddingEnd([0x6C, 0x01]))
+    }
+}
+
+final class VerdictTests: XCTestCase {
+    private func decide(passive: Check = .pass, chip: Check = .pass, user: Bool = false, test: Bool = false,
+                        foreign: Bool = false, expired: Bool = false) -> Verdict.Outcome {
+        Verdict.decide(passive: passive, chipGenuine: chip, userAnchor: user, testPki: test, foreignSigner: foreign, expired: expired)
+    }
+
+    func testGreenOnlyWhenEverythingIsProven() {
+        XCTAssertEqual(decide(), .init(check: .pass, reason: .none))
+        // Passive Authentication alone cannot tell a clone from the original.
+        XCTAssertEqual(decide(chip: .unknown), .init(check: .unknown, reason: .noCloneCheck))
+    }
+
+    func testFailuresWin() {
+        XCTAssertEqual(decide(passive: .fail).check, .fail)
+        XCTAssertEqual(decide(chip: .fail, test: true).check, .fail)
+    }
+
+    func testWarningsAreRankedByImportance() {
+        XCTAssertEqual(decide(chip: .unknown, test: true, foreign: true).reason, .testPki)
+        XCTAssertEqual(decide(user: true, foreign: true).reason, .foreignSigner)
+        XCTAssertEqual(decide(user: true, expired: true).reason, .userAnchor)
+        XCTAssertEqual(decide(passive: .unknown, chip: .unknown).reason, .issuerUnverified)
+        XCTAssertEqual(decide(chip: .unknown, expired: true).reason, .noCloneCheck)
+        XCTAssertEqual(decide(expired: true), .init(check: .unknown, reason: .expired))
+    }
+
+    func testWithheldKeyFiles() {
+        XCTAssertEqual(Verdict.withheld(listedInSod: [1, 2, 14, 15], read: [1, 2]), [14, 15])
+        XCTAssertEqual(Verdict.withheld(listedInSod: [1, 2], read: [1, 2]), [])
+        XCTAssertEqual(Verdict.chipGenuine(chipAuth: .skipped, activeAuth: nil, withheld: [15]), .fail)
+        XCTAssertEqual(Verdict.chipGenuine(chipAuth: .skipped, activeAuth: nil, withheld: []), .unknown)
+        XCTAssertEqual(Verdict.chipGenuine(chipAuth: .pass, activeAuth: nil, withheld: [15]), .pass)
+    }
+
+    func testExpiryIsInclusiveOfTheLastDay() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let today = cal.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 15))!
+        XCTAssertFalse(Verdict.isExpired("261206", today: today, calendar: cal))
+        XCTAssertTrue(Verdict.isExpired("261205", today: today, calendar: cal))
+        XCTAssertFalse(Verdict.isExpired("361231", today: today, calendar: cal))
+        XCTAssertFalse(Verdict.isExpired("26<<06", today: today, calendar: cal))
+        XCTAssertFalse(Verdict.isExpired("261332", today: today, calendar: cal))
+    }
+}

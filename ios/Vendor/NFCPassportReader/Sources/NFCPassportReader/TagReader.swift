@@ -207,6 +207,8 @@ public class TagReader {
             resp = try await self.send( cmd: cmd )
 
             Logger.tagReader.debug( "TagReader - got resp - \(binToHexRep(resp.data, asArray: true)), sw1 : \(resp.sw1), sw2 : \(resp.sw2)" )
+            // ChipID: a chip that answers with no data would otherwise keep this loop going until the session times out.
+            if resp.data.isEmpty { throw NFCPassportReaderError.ResponseError("Empty read", resp.sw1, resp.sw2) }
             data += resp.data
             
             remaining -= resp.data.count

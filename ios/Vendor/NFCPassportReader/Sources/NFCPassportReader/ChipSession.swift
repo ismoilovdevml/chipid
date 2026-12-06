@@ -237,7 +237,8 @@ public final class ChipSession: NSObject, NFCTagReaderSessionDelegate, @unchecke
                 files.chipAuthDetail = "DG14 has no Chip Authentication key"
             }
         } else {
-            files.chipAuthDetail = dg14 == nil ? "No DG14: chip does not offer Chip Authentication" : "Skipped: secure channel lost"
+            files.chipAuthDetail = files.dataGroups[14] == nil ? "No DG14: chip does not offer Chip Authentication"
+                : dg14 == nil ? "DG14 could not be parsed" : "Skipped: secure channel lost"
         }
 
         step(.verify, 0.97, "Checking signatures")

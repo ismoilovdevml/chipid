@@ -91,6 +91,14 @@ public final class Certificate: @unchecked Sendable {
         return X509_verify(x509, key) == 1
     }
 
+    /// A trust anchor whose key usage forbids certificate signing cannot vouch for a DSC. Basic
+    /// constraints are deliberately not required: real CSCAs in the BSI list (Turkey, Luxembourg)
+    /// carry CA:FALSE, while all 608 that have a key usage extension include keyCertSign.
+    public var canSignCertificates: Bool {
+        guard X509_get_extension_flags(x509) & UInt32(EXFLAG_KUSAGE) != 0 else { return true }
+        return X509_get_key_usage(x509) & UInt32(KU_KEY_CERT_SIGN) != 0
+    }
+
     /// SHA-256 of the SubjectPublicKeyInfo exactly as encoded in the certificate.
     public var spkiSha256: String {
         guard let spki = try? Certificate.spki(der) else { return "" }
@@ -218,6 +226,14 @@ enum Oid {
     static func name(nid: Int32) -> String {
         guard nid != NID_undef, let ln = OBJ_nid2ln(nid) else { return "unknown" }
         return String(cString: ln)
+    }
+
+    /// Dotted form, never a name: "2.23.136.1.1.1".
+    static func dotted(_ obj: OpaquePointer?) -> String {
+        guard let obj else { return "" }
+        var buf = [CChar](repeating: 0, count: 128)
+        OBJ_obj2txt(&buf, Int32(buf.count), obj, 1)
+        return String(cString: buf)
     }
 
     static func name(_ obj: OpaquePointer?) -> String {

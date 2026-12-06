@@ -6,6 +6,7 @@ import com.ismoilovdev.chipid.core.ActiveAuth
 import com.ismoilovdev.chipid.core.Bc
 import com.ismoilovdev.chipid.core.Check
 import com.ismoilovdev.chipid.core.PassiveAuth
+import com.ismoilovdev.chipid.core.Verdict
 import net.sf.scuba.smartcards.CardServiceException
 import net.sf.scuba.smartcards.IsoDepCardService
 import org.jmrtd.BACKey
@@ -13,7 +14,6 @@ import org.jmrtd.PACEKeySpec
 import org.jmrtd.PassportService
 import org.jmrtd.lds.CardAccessFile
 import org.jmrtd.lds.PACEInfo
-import org.jmrtd.lds.SODFile
 import org.jmrtd.lds.SecurityInfo
 import org.jmrtd.lds.icao.DG11File
 import org.jmrtd.lds.icao.DG12File
@@ -55,13 +55,13 @@ class ReadReport(
     val millis: Long,
     val log: List<String>,
 ) {
+    /** DG14/DG15 that EF.SOD lists but the chip did not hand over (a clone hiding its missing keys). */
+    val withheldKeyFiles: List<Int>
+        get() = Verdict.withheld(passive.perDataGroup.keys, dataGroups.keys)
+
     /** Clone detection passes if either chip-genuineness protocol succeeded. */
     val chipGenuine: Check
-        get() = when {
-            chipAuth.check == Check.PASS || activeAuth?.check == Check.PASS -> Check.PASS
-            chipAuth.check == Check.FAIL || activeAuth?.check == Check.FAIL -> Check.FAIL
-            else -> Check.UNKNOWN
-        }
+        get() = Verdict.chipGenuine(chipAuth.check, activeAuth?.check, withheldKeyFiles)
 }
 
 class ChipReadException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -92,8 +92,10 @@ object ChipReader {
         val card = IsoDepCardService(iso)
         try {
             card.open()
+            // Last argument: shouldCheckMAC. Every secure-messaging response (BAC, PACE and the
+            // channel Chip Authentication opens) must carry a valid MAC, or the read fails.
             val svc = PassportService(
-                card, PassportService.NORMAL_MAX_TRANCEIVE_LENGTH, PassportService.DEFAULT_MAX_BLOCKSIZE, false, false,
+                card, PassportService.NORMAL_MAX_TRANCEIVE_LENGTH, PassportService.DEFAULT_MAX_BLOCKSIZE, false, true,
             )
             svc.open()
 
@@ -146,7 +148,7 @@ object ChipReader {
             // ---- Files --------------------------------------------------------------------
             step(Stage.DATA, 0.16f, "EF.SOD")
             val sodBytes = readFile(svc, PassportService.EF_SOD) { }
-            val listed = SODFile(ByteArrayInputStream(sodBytes)).dataGroupHashes.keys.sorted()
+            val listed = PassiveAuth.listedDataGroups(sodBytes)
             log += "Data groups in SOD: ${listed.joinToString { "DG$it" }}"
 
             val dgs = linkedMapOf<Int, ByteArray>()
@@ -176,7 +178,9 @@ object ChipReader {
 
             // ---- Active Authentication (DG15) ---------------------------------------------
             val dg14 = dgs[14]?.let { runCatching { DG14File(ByteArrayInputStream(it)) }.getOrNull() }
-            val aa = dgs[15]?.let { raw ->
+            fun withheld(dg: Int) = "DG$dg is listed in EF.SOD but the chip did not return it (${notRead[dg]}): " +
+                "a copied chip that cannot prove itself looks like this"
+            val aa = if (15 in listed && dgs[15] == null) ActiveAuth.Result(Check.FAIL, "AA", null, withheld(15)) else dgs[15]?.let { raw ->
                 step(Stage.VERIFY, 0.87f, "Active Authentication")
                 try {
                     val pub = DG15File(ByteArrayInputStream(raw)).publicKey
@@ -190,8 +194,12 @@ object ChipReader {
             }
 
             // ---- Chip Authentication (DG14) -----------------------------------------------
-            val ca = if (dg14 == null) {
+            val ca = if (14 in listed && dgs[14] == null) {
+                ChipAuthOutcome(Check.FAIL, withheld(14))
+            } else if (dgs[14] == null) {
                 ChipAuthOutcome(Check.SKIPPED, "No DG14: chip does not offer Chip Authentication")
+            } else if (dg14 == null) {
+                ChipAuthOutcome(Check.UNKNOWN, "DG14 could not be parsed")
             } else {
                 step(Stage.VERIFY, 0.92f, "Chip Authentication")
                 chipAuthenticate(svc, dg14, dgs[1])
@@ -250,8 +258,13 @@ object ChipReader {
             Face(fi.mimeType ?: "?", bytes, fi.width, fi.height)
         }
 
+    /** Largest file accepted from a chip: several times the size of a high-resolution DG2 face image. */
+    private const val MAX_FILE_BYTES = 512 * 1024
+
     private fun readFile(svc: PassportService, fid: Short, onProgress: (Float) -> Unit = {}): ByteArray {
         val s = svc.getInputStream(fid)
+        // The length comes from the file's own header, i.e. from the chip: cap it before allocating.
+        if (s.length !in 0..MAX_FILE_BYTES) throw java.io.IOException("file ${"%04X".format(fid)} claims ${s.length} bytes")
         val out = ByteArray(s.length)
         var off = 0
         while (off < out.size) {

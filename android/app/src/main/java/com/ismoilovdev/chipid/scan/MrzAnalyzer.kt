@@ -21,7 +21,7 @@ class MrzAnalyzer(
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private val busy = AtomicBoolean(false)
     private val done = AtomicBoolean(false)
-    private var last: Triple<String, String, String>? = null
+    @Volatile private var last: Triple<String, String, String>? = null
 
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(proxy: ImageProxy) {

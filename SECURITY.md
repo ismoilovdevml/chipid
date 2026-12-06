@@ -26,8 +26,10 @@ rather than a public issue.
 - **Authentic builds.** Official APKs are signed with the key whose certificate SHA-256 is published
   in the README. Verify it with `apksigner verify --print-certs` before installing.
 - **What a green result means.** Passive Authentication proves the data was signed by a CSCA in the
-  trust list and was not altered. Chip/Active Authentication proves the chip holds a private key that
-  was not copied. Together they detect altered data and cloned chips.
+  trust list, of the document's own country, and was not altered. Chip/Active Authentication proves
+  the chip holds a private key that was not copied. Green needs both, plus an unexpired document: a
+  chip that offers neither CA nor AA is shown amber ("chip not proven"), and one that hides the DG14
+  or DG15 that its EF.SOD lists fails clone detection.
 - **What it does not do.** No face matching against the holder, no revocation (CRL) checks, no
   database lookups, no EAC terminal authentication (fingerprints/iris stay unread). A green result is
   not an official identity check.

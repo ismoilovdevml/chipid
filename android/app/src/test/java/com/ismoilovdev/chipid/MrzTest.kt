@@ -68,6 +68,37 @@ class MrzTest {
     }
 
     @Test
+    fun parsesTd2Specimen() {
+        // ICAO Doc 9303 part 6 specimen.
+        val m = Mrz.find(listOf("I<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<", "D231458907UTO7408122F1204159<<<<<<<6"))!!
+        assertEquals(Mrz.Format.TD2, m.format)
+        assertEquals("D23145890", m.documentNumber)
+        assertEquals("740812", m.dateOfBirth)
+        assertEquals("120415", m.dateOfExpiry)
+        assertEquals("UTO", m.nationality)
+        assertEquals("ERIKSSON", m.surname)
+        assertEquals(true, m.compositeValid)
+    }
+
+    @Test
+    fun parsesTd1WithDocumentNumberLongerThanNine() {
+        // ICAO Doc 9303 part 5: D23145890734, '<' in the check digit position, the rest and its
+        // check digit (9) in the optional data.
+        val m = Mrz.find(listOf("I<UTOD23145890<7349<<<<<<<<<<<", "7408122F1204159UTO<<<<<<<<<<<6", td1[2]))!!
+        assertEquals(Mrz.Format.TD1, m.format)
+        assertEquals("D23145890734", m.documentNumber)
+        assertEquals(true, m.compositeValid)
+    }
+
+    @Test
+    fun parsesTd2WithDocumentNumberLongerThanNine() {
+        val m = Mrz.find(listOf("I<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<", "X12345678<UTO7408122F1204159908<<<<6"))!!
+        assertEquals(Mrz.Format.TD2, m.format)
+        assertEquals("X1234567890", m.documentNumber)
+        assertEquals(true, m.compositeValid)
+    }
+
+    @Test
     fun ignoresUnrelatedText() {
         assertNull(Mrz.find(listOf("REPUBLIC OF UTOPIA", "PASSPORT", "12.03.2020")))
     }

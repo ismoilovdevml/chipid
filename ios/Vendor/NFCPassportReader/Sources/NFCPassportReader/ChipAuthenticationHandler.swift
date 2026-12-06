@@ -112,20 +112,30 @@ class ChipAuthenticationHandler {
         
         // Generate Ephemeral Keypair from parameters from DG14 Public key
         // This should work for both EC and DH keys
-        var ephemeralKeyPair : OpaquePointer? = nil
-        let pctx = EVP_PKEY_CTX_new(publicKey, nil)
-        EVP_PKEY_keygen_init(pctx)
-        EVP_PKEY_keygen(pctx, &ephemeralKeyPair)
+        // ChipID: check every OpenSSL result and free the ephemeral key (upstream force-unwrapped and leaked it).
+        var generated : OpaquePointer? = nil
+        guard let pctx = EVP_PKEY_CTX_new(publicKey, nil) else {
+            throw NFCPassportReaderError.InvalidDataPassed("Unable to create a key context for the chip's public key")
+        }
+        let keygenOK = EVP_PKEY_keygen_init(pctx) == 1 && EVP_PKEY_keygen(pctx, &generated) == 1
         EVP_PKEY_CTX_free(pctx)
+        guard keygenOK, let ephemeralKeyPair = generated else {
+            EVP_PKEY_free(generated)
+            throw NFCPassportReaderError.InvalidDataPassed("Unable to generate an ephemeral key pair")
+        }
+        defer { EVP_PKEY_free(ephemeralKeyPair) }
         
         // Send the public key to the passport
-        try await sendPublicKey(oid: oid, keyId: keyId, pcdPublicKey: ephemeralKeyPair!)
+        try await sendPublicKey(oid: oid, keyId: keyId, pcdPublicKey: ephemeralKeyPair)
             
         Logger.chipAuth.debug( "Public Key successfully sent to passport!" )
         
         // Use our ephemeral private key and the passports public key to generate a shared secret
         // (the passport with do the same thing with their private key and our public key)
-        let sharedSecret = OpenSSLUtils.computeSharedSecret(privateKeyPair:ephemeralKeyPair!, publicKey:publicKey)
+        let sharedSecret = OpenSSLUtils.computeSharedSecret(privateKeyPair:ephemeralKeyPair, publicKey:publicKey)
+        guard !sharedSecret.isEmpty else {
+            throw NFCPassportReaderError.InvalidDataPassed("Unable to compute the shared secret")
+        }
         
         // Now try to restart Secure Messaging using the new shared secret and
         try restartSecureMessaging( oid : oid, sharedSecret : sharedSecret, maxTranceiveLength : 1, shouldCheckMAC : true)

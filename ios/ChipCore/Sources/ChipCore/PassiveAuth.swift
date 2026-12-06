@@ -2,6 +2,9 @@ import Foundation
 
 /// EF.SOD content: LDSSecurityObject (ICAO 9303 part 10, 4.6.2).
 public struct SecurityObject {
+    /// id-icao-mrtd-security-ldsSecurityObject (ICAO 9303 part 10, 4.6.2).
+    public static let ldsSecurityObjectOid = "2.23.136.1.1.1"
+
     public let digestAlgorithm: String
     public let dataGroupHashes: [Int: [UInt8]]
     public let ldsVersion: String?
@@ -12,14 +15,19 @@ public struct SecurityObject {
         let outer = try Tlv.parse(sod).0
         guard outer.tag == 0x77 else { throw CryptoError("not an EF.SOD (tag \(String(format: "%02X", outer.tag)))") }
         let signed = try SignedData.parse(outer.value)
+        guard signed.contentType == SecurityObject.ldsSecurityObjectOid else {
+            throw CryptoError("content type \(signed.contentType) is not an LDSSecurityObject")
+        }
         let fields = try Tlv.parse(signed.content).0.children()
         guard fields.count >= 3 else { throw CryptoError("short LDSSecurityObject") }
         guard let alg = try fields[1].children().first else { throw CryptoError("no hash algorithm") }
         var hashes: [Int: [UInt8]] = [:]
         for dgh in try fields[2].children() {
             let parts = try dgh.children()
-            guard parts.count == 2 else { continue }
-            hashes[parts[0].intValue] = parts[1].value
+            guard parts.count == 2 else { throw CryptoError("malformed DataGroupHash") }
+            let dg = parts[0].intValue
+            guard (1...16).contains(dg), hashes[dg] == nil else { throw CryptoError("bad or repeated data group number \(dg)") }
+            hashes[dg] = parts[1].value
         }
         var lds: String?
         if fields.count > 3, let info = try? fields[3].children(), let v = info.first {
@@ -34,7 +42,7 @@ public struct SecurityObject {
 /// Passive Authentication (ICAO 9303 part 11, 5.1):
 ///  1. every data group read from the chip hashes to the value stored in EF.SOD,
 ///  2. EF.SOD's CMS signature verifies with the Document Signer certificate (DSC) inside it,
-///  3. the DSC is signed by a trusted Country Signing CA (CSCA).
+///  3. the DSC is signed by a trusted Country Signing CA (CSCA) of the same country.
 /// Proves the data was written by the issuing state and not altered. It does not prove the chip
 /// itself is genuine; that is Chip/Active Authentication's job.
 public enum PassiveAuth {
@@ -100,7 +108,7 @@ public enum PassiveAuth {
         if let cert = dsc {
             // Narrow by name or key identifier; only the signature check below decides. Some issuers
             // encode the DSC issuer with RDNs in a different order than their CSCA subject.
-            let candidates = anchors.filter { cert.isIssued(byName: $0) || $0.sameRdns(issuerOf: cert) || keyIdMatches(cert, $0) }
+            let candidates = anchors.filter { $0.canSignCertificates && (cert.isIssued(byName: $0) || $0.sameRdns(issuerOf: cert) || keyIdMatches(cert, $0)) }
                 .sorted { keyIdMatches(cert, $0) && !keyIdMatches(cert, $1) }
             if candidates.isEmpty {
                 errors.append("No CSCA for issuer \(cert.issuer)")
@@ -108,7 +116,14 @@ public enum PassiveAuth {
             } else if let ok = candidates.first(where: { cert.isSigned(by: $0) }) {
                 matched = ok
                 cscaSubject = "\(ok.subject) (serial \(ok.serialHex))"
-                chain = .pass
+                // The CSCA vouches only for its own country: a DSC naming another country as its
+                // issuer, signed by this CSCA's key, is not that other country's document.
+                if let claimed = cert.issuerCountry, let actual = ok.subjectCountry, claimed != actual {
+                    errors.append("DSC names issuer country \(claimed) but is signed by the CSCA of \(actual)")
+                    chain = .fail
+                } else {
+                    chain = .pass
+                }
             } else {
                 errors.append("DSC signature does not verify with any matching CSCA")
                 chain = .fail

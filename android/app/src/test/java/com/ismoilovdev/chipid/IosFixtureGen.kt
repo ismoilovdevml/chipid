@@ -49,6 +49,46 @@ class IosFixtureGen {
         v["reversedCsca"] = hex(csca2.encoded)
         v["reversedSod"] = hex(SODFile("SHA-256", "SHA256withECDSA", mapOf(1 to sha256(dg1), 2 to sha256(dg2)), dscKeys2.private, dsc2, "BC").encoded)
 
+        // A CSCA of XX whose key signs a DSC claiming Utopia's CSCA as issuer (linked by key identifiers).
+        val xxKeys = TestPki.rsaKeys()
+        val xxName = "C=XX, O=TEST, CN=CSCA-XX"
+        val xx = TestPki.cert(xxName, xxName, xxKeys.public, xxKeys.private, ca = true, issuerPublicKey = xxKeys.public)
+        val fDscKeys = TestPki.ecKeys()
+        val fDsc = TestPki.cert("C=UT, O=TEST, CN=DS-TEST", name, fDscKeys.public, xxKeys.private, ca = false, serial = 2, issuerPublicKey = xxKeys.public)
+        v["foreignCsca"] = hex(xx.encoded)
+        v["foreignSod"] = hex(SODFile("SHA-256", "SHA256withECDSA", mapOf(1 to sha256(dg1), 2 to sha256(dg2)), fDscKeys.private, fDsc, "BC").encoded)
+        // The real CSCA's key, but a key usage that forbids certificate signing.
+        v["noCertSignCsca"] = hex(TestPki.cert(name, name, h.cscaKeys.public, h.cscaKeys.private, ca = true, keyUsage = org.bouncycastle.asn1.x509.KeyUsage.digitalSignature).encoded)
+        // The good SOD's content re-signed by the DSC as plain "data" instead of an LDSSecurityObject.
+        val content = org.bouncycastle.cms.CMSSignedData(com.ismoilovdev.chipid.core.PassiveAuth.unwrapSod(hex2(v["sod"]!!))).signedContent.content as ByteArray
+        val cms = org.bouncycastle.cms.CMSSignedDataGenerator().apply {
+            addSignerInfoGenerator(
+                org.bouncycastle.cms.jcajce.JcaSignerInfoGeneratorBuilder(org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder().setProvider(com.ismoilovdev.chipid.core.Bc.provider).build())
+                    .build(org.bouncycastle.operator.jcajce.JcaContentSignerBuilder("SHA256withECDSA").setProvider(com.ismoilovdev.chipid.core.Bc.provider).build(h.dscKeys.private), h.dsc),
+            )
+            addCertificates(org.bouncycastle.cert.jcajce.JcaCertStore(listOf(h.dsc)))
+        }.generate(org.bouncycastle.cms.CMSProcessableByteArray(content), true).encoded
+        v["dataContentSod"] = hex(tlv(0x77, cms))
+        // EF.SOD that also lists DG15: a clone serving only DG1 and DG2 withholds it.
+        v["dg15Sod"] = hex(SODFile("SHA-256", "SHA256withECDSA", mapOf(1 to sha256(dg1), 2 to sha256(dg2), 15 to sha256(ByteArray(40) { 7 })), h.dscKeys.private, h.dsc, "BC").encoded)
+
+        // Synthetic master lists signed under a German test CSCA: one proper, one declared as plain "data".
+        val de = TestPki.hierarchy("DE")
+        fun masterList(contentType: String): ByteArray {
+            val list = org.bouncycastle.asn1.DERSequence(arrayOf(org.bouncycastle.asn1.ASN1Integer(0), org.bouncycastle.asn1.DERSet(arrayOf<org.bouncycastle.asn1.ASN1Encodable>(
+                org.bouncycastle.asn1.x509.Certificate.getInstance(de.csca.encoded), org.bouncycastle.asn1.x509.Certificate.getInstance(TestPki.hierarchy("FR").csca.encoded))))).encoded
+            return org.bouncycastle.cms.CMSSignedDataGenerator().apply {
+                addSignerInfoGenerator(
+                    org.bouncycastle.cms.jcajce.JcaSignerInfoGeneratorBuilder(org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder().setProvider(com.ismoilovdev.chipid.core.Bc.provider).build())
+                        .build(org.bouncycastle.operator.jcajce.JcaContentSignerBuilder("SHA256withECDSA").setProvider(com.ismoilovdev.chipid.core.Bc.provider).build(de.dscKeys.private), de.dsc),
+                )
+                addCertificates(org.bouncycastle.cert.jcajce.JcaCertStore(listOf(de.dsc)))
+            }.generate(org.bouncycastle.cms.CMSProcessableByteArray(org.bouncycastle.asn1.ASN1ObjectIdentifier(contentType), list), true).encoded
+        }
+        v["mlPin"] = com.ismoilovdev.chipid.core.MasterList.spkiSha256(de.csca)
+        v["ml"] = hex(masterList(com.ismoilovdev.chipid.core.MasterList.CSCA_MASTER_LIST_OID))
+        v["dataContentMl"] = hex(masterList("1.2.840.113549.1.7.1"))
+
         // Active Authentication, as a chip would answer an 8-byte challenge.
         val challenge = Random(7).nextBytes(8)
         v["challenge"] = hex(challenge)
@@ -96,6 +136,8 @@ class IosFixtureGen {
 
         File(out!!).writeText(v.entries.joinToString(",\n", "{\n", "\n}\n") { "  \"${it.key}\": \"${it.value}\"" })
     }
+
+    private fun hex2(s: String) = ByteArray(s.length / 2) { s.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
 
     /** BER-TLV with a 1- or 2-byte tag and definite length. */
     private fun tlv(tag: Int, value: ByteArray): ByteArray {

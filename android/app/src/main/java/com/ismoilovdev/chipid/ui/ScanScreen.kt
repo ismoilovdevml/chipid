@@ -31,7 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,6 +71,8 @@ fun ScanScreen(docType: DocType, onBack: () -> Unit, onManual: () -> Unit, onCon
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it; asked = true }
     var result by remember { mutableStateOf<Mrz.Result?>(null) }
     var near by remember { mutableStateOf(false) }
+    // Bumped by "Scan again": the analyzer stops after its first MRZ and must be re-armed.
+    var scanRound by remember { mutableIntStateOf(0) }
     var torch by remember { mutableStateOf(false) }
     var camera by remember { mutableStateOf<Camera?>(null) }
     val haptics = LocalHapticFeedback.current
@@ -99,6 +103,7 @@ fun ScanScreen(docType: DocType, onBack: () -> Unit, onManual: () -> Unit, onCon
         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(C.surface2), contentAlignment = Alignment.Center) {
             if (granted) {
                 CameraPreview(
+                    scanRound = scanRound,
                     onCamera = { camera = it },
                     onCandidate = { near = it },
                     onMrz = { m -> result = m; haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
@@ -131,7 +136,7 @@ fun ScanScreen(docType: DocType, onBack: () -> Unit, onManual: () -> Unit, onCon
             ValueTile(stringResource(R.string.tile_expires), r?.let { ReportModel.date(it.dateOfExpiry) } ?: "—", Modifier.weight(1f), if (r != null) C.success else C.faint, compact = true)
         }
         if (result != null) {
-            GhostButton(stringResource(R.string.scan_again), height = 40.dp) { result = null; near = false }
+            GhostButton(stringResource(R.string.scan_again), height = 40.dp) { result = null; near = false; scanRound++ }
         }
     }
 }
@@ -140,7 +145,7 @@ fun ScanScreen(docType: DocType, onBack: () -> Unit, onManual: () -> Unit, onCon
 fun mask(doc: String): String = doc.take(2) + "•".repeat((doc.length - 2).coerceAtLeast(0))
 
 @Composable
-private fun CameraPreview(onCamera: (Camera) -> Unit, onCandidate: (Boolean) -> Unit, onMrz: (Mrz.Result) -> Unit) {
+private fun CameraPreview(scanRound: Int, onCamera: (Camera) -> Unit, onCandidate: (Boolean) -> Unit, onMrz: (Mrz.Result) -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
@@ -151,6 +156,7 @@ private fun CameraPreview(onCamera: (Camera) -> Unit, onCandidate: (Boolean) -> 
         )
     }
     val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
+    LaunchedEffect(scanRound) { if (scanRound > 0) analyzer.reset() }
 
     DisposableEffect(owner) {
         val future = ProcessCameraProvider.getInstance(context)

@@ -24,13 +24,32 @@ enum ChipReader {
 
     static func verify(_ f: ChipFiles, anchors: [Certificate]) -> ReadReport {
         let pa = PassiveAuth.verify(sod: f.sod, dataGroups: f.dataGroups, anchors: anchors)
-        let aa: ActiveAuth.Result? = f.dataGroups[15].map { dg15 in
-            if let challenge = f.aaChallenge, let response = f.aaResponse {
-                return ActiveAuth.verify(dg15: dg15, challenge: challenge, response: response, signatureAlgorithmOid: f.aaSignatureOid)
-            }
-            return ActiveAuth.Result(check: .fail, algorithm: "AA", digest: nil, detail: f.aaError ?? "no response")
+        // EF.SOD lists DG14/DG15 but the chip did not hand it over: a copied chip that cannot
+        // answer CA/AA looks exactly like this, so it is a failed check, not "not offered".
+        func withheld(_ dg: Int) -> String? {
+            guard pa.perDataGroup[dg] != nil, f.dataGroups[dg] == nil else { return nil }
+            return "DG\(dg) is listed in EF.SOD but the chip did not return it (\(f.notRead[dg] ?? "not read")): a copied chip that cannot prove itself looks like this"
         }
-        let ca = ChipAuthOutcome(f.chipAuthPassed.map { $0 ? .pass : .fail } ?? .skipped, f.chipAuthDetail)
+        let aa: ActiveAuth.Result?
+        if let why = withheld(15) {
+            aa = ActiveAuth.Result(check: .fail, algorithm: "AA", digest: nil, detail: why)
+        } else {
+            aa = f.dataGroups[15].map { dg15 in
+                if let challenge = f.aaChallenge, let response = f.aaResponse {
+                    return ActiveAuth.verify(dg15: dg15, challenge: challenge, response: response, signatureAlgorithmOid: f.aaSignatureOid)
+                }
+                return ActiveAuth.Result(check: .fail, algorithm: "AA", digest: nil, detail: f.aaError ?? "no response")
+            }
+        }
+        let ca: ChipAuthOutcome
+        if let why = withheld(14) {
+            ca = ChipAuthOutcome(.fail, why)
+        } else if let passed = f.chipAuthPassed {
+            ca = ChipAuthOutcome(passed ? .pass : .fail, f.chipAuthDetail)
+        } else {
+            // Not attempted: no DG14, DG14 without a CA key, unparseable DG14, or the channel was lost.
+            ca = ChipAuthOutcome(f.dataGroups[14] != nil && f.chipAuthDetail.hasPrefix("DG14 could not") ? .unknown : .skipped, f.chipAuthDetail)
+        }
         return ReadReport(accessProtocol: f.accessProtocol, paceNote: f.paceNote, cardAccess: f.cardAccess, sod: f.sod,
                           dataGroups: f.dataGroups, notRead: f.notRead, passive: pa, chipAuth: ca, activeAuth: aa,
                           tagInfo: f.tagInfo, millis: f.millis, log: f.log)

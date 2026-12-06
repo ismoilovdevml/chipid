@@ -55,7 +55,8 @@ class TrustStore(
                 }.onFailure { sources += "${f.name}: unreadable (${it.message})" }
             }
 
-            val unique = (bundled + user).distinctBy { it.encoded.contentHashCode() }
+            // Exact duplicates only: key on the full DER (its SHA-256), not a 32-bit hash that can collide.
+            val unique = (bundled + user).distinctBy { MasterList.sha256Hex(it.encoded) }
             val bundledKeys = bundled.map { MasterList.spkiSha256(it) + it.serialNumber }.toSet()
             // A certificate that is also in the verified list keeps its verified status.
             val userOnly = user.map { MasterList.spkiSha256(it) + it.serialNumber }.filterNot { it in bundledKeys }.toSet()

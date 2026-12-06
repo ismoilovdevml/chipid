@@ -37,12 +37,11 @@ public struct ReadReport {
         dg12 = dataGroups[12].flatMap { try? Lds.dg12($0) }
     }
 
+    /// DG14/DG15 that EF.SOD lists but the chip did not hand over (a clone hiding its missing keys).
+    public var withheldKeyFiles: [Int] { Verdict.withheld(listedInSod: passive.perDataGroup.keys, read: dataGroups.keys) }
+
     /// Clone detection passes if either chip-genuineness protocol succeeded.
-    public var chipGenuine: Check {
-        if chipAuth.check == .pass || activeAuth?.check == .pass { return .pass }
-        if chipAuth.check == .fail || activeAuth?.check == .fail { return .fail }
-        return .unknown
-    }
+    public var chipGenuine: Check { Verdict.chipGenuine(chipAuth: chipAuth.check, activeAuth: activeAuth?.check, withheld: withheldKeyFiles) }
 }
 
 public struct Row: Identifiable {
@@ -67,9 +66,15 @@ public enum ReportModel {
         [security(r), person(r), document(r), additional(r), dsc(r), technical(r)].compactMap { $0 }
     }
 
+    /// Country of the signer: the trusted CSCA's own C= when the chain verified (the DSC's issuer
+    /// name is only a claim inside the certificate), otherwise the DSC issuer's.
+    public static func signerCountryCode(_ r: ReadReport) -> String? {
+        r.passive.csca?.subjectCountry ?? r.passive.dsc?.issuerCountry
+    }
+
     /// "Germany" for the CSCA that signed this document, or the MRZ issuing state.
     public static func signerCountry(_ r: ReadReport) -> String {
-        Countries.name(r.passive.dsc?.issuerCountry ?? r.dg1?.issuingState ?? "?")
+        Countries.name(signerCountryCode(r) ?? r.dg1?.issuingState ?? "?")
     }
 
     /// Signer sanity: vendor/test PKI, and whether its country is the issuing state.
@@ -83,9 +88,20 @@ public enum ReportModel {
     public static func signerFlags(_ r: ReadReport) -> SignerFlags {
         guard let dsc = r.passive.dsc else { return SignerFlags(testPki: false, organisation: nil, countryMatches: nil, signerCountry: nil) }
         let test = SignerCheck.looksLikeTestPki(dsc.subject + "," + dsc.issuer, notBefore: dsc.notBefore ?? .distantPast, notAfter: dsc.notAfter ?? .distantPast)
-        let cc = dsc.issuerCountry
+        let cc = signerCountryCode(r)
         return SignerFlags(testPki: test, organisation: dsc.issuerOrganisation,
                            countryMatches: r.dg1.flatMap { SignerCheck.countryMatches($0.issuingState, cc) }, signerCountry: cc)
+    }
+
+    public static func isExpired(_ r: ReadReport, today: Date = Date()) -> Bool {
+        r.dg1.map { Verdict.isExpired($0.dateOfExpiry, today: today) } ?? false
+    }
+
+    /// The headline verdict; `userAnchor`: the chain ends at a certificate the user added.
+    public static func verdict(_ r: ReadReport, userAnchor: Bool) -> Verdict.Outcome {
+        let f = signerFlags(r)
+        return Verdict.decide(passive: r.passive.overall, chipGenuine: r.chipGenuine, userAnchor: userAnchor,
+                              testPki: f.testPki, foreignSigner: f.countryMatches == false, expired: isExpired(r))
     }
 
     /// Name as printed in the MRZ; may be truncated to fit the zone (ICAO 9303 part 3, 4.6).
@@ -173,6 +189,10 @@ public enum ReportModel {
         if let ok = f.countryMatches {
             rows.append(Row("Signer country = issuing state", "\(r.dg1?.issuingState ?? "?") vs \(f.signerCountry ?? "?")", ok ? .pass : .fail))
         }
+        if !r.withheldKeyFiles.isEmpty {
+            rows.append(Row("Clone-protection files withheld",
+                            r.withheldKeyFiles.map { "DG\($0)" }.joined(separator: ", ") + " listed in EF.SOD, not returned by the chip", .fail))
+        }
         rows.append(Row("Chip Authentication", r.chipAuth.detail, r.chipAuth.check))
         if let aa = r.activeAuth {
             rows.append(Row("Active Authentication", [aa.algorithm, aa.digest, aa.detail].compactMap { $0 }.joined(separator: ", "), aa.check))
@@ -206,7 +226,7 @@ public enum ReportModel {
             Row("Type", "\(m.documentCode) (\(m.documentCode.hasPrefix("P") ? "passport" : "identity card"))"),
             Row("Number", m.documentNumber),
             Row("Issuing state", "\(Countries.name(m.issuingState)) (\(m.issuingState))"),
-            Row("Date of expiry", date(m.dateOfExpiry)),
+            Row("Date of expiry", date(m.dateOfExpiry) + (isExpired(r) ? " (expired)" : ""), isExpired(r) ? .fail : nil),
         ]
         if let a = r.dg12?.issuingAuthority { rows.append(Row("Issuing authority", a)) }
         if let d = r.dg12?.dateOfIssue { rows.append(Row("Date of issue", date8(d)!)) }

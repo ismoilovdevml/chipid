@@ -12,8 +12,9 @@ chip, and runs the same cryptographic checks a border e-gate runs on the documen
 
 ## Features
 
-- **MRZ scanning** with the camera, on-device OCR. Passports (TD3) and ID cards (TD1). A scan is
-  accepted only when every ICAO check digit verifies and two consecutive frames agree.
+- **MRZ scanning** with the camera, on-device OCR. Passports (TD3) and ID cards (TD1, TD2), including
+  document numbers longer than 9 characters. A scan is accepted only when every ICAO check digit
+  verifies and two consecutive frames agree.
 - **Access control:** PACE (MRZ or 6-digit CAN), falling back to BAC.
 - **Reads** EF.SOD and every data group it lists: DG1 (MRZ data), DG2 (face image), DG11/DG12
   (extra holder and document details), DG14, DG15. DG3/DG4 (fingerprints, iris) are never requested.
@@ -21,9 +22,15 @@ chip, and runs the same cryptographic checks a border e-gate runs on the documen
 
   | Check | Standard | Proves |
   |---|---|---|
-  | Passive Authentication | ICAO 9303-11 §5.1 | Data group hashes match the signed SOD; SOD signed by the Document Signer; DSC signed by the issuing country's CSCA. The data is the state's and unaltered |
+  | Passive Authentication | ICAO 9303-11 §5.1 | Data group hashes match the signed SOD; SOD signed by the Document Signer; DSC signed by a CSCA of the same country (the country is taken from the trusted CSCA, not from the DSC's issuer name). The data is the state's and unaltered |
   | Active Authentication | ICAO 9303-11 §6.1 | The chip signs a fresh challenge with the DG15 key (RSA ISO 9796-2 or plain ECDSA). Not a clone |
   | Chip Authentication | ICAO 9303-11 §6.2, BSI TR-03110 | (EC)DH with the DG14 key, then a re-read under the new session keys. Not a clone |
+
+  Every secure-messaging response must carry a valid MAC. The result is green only when the data
+  verifies against a CSCA from the verified list, the chip passed Chip or Active Authentication, and
+  the document has not expired; otherwise it is amber with the reason, or red. If EF.SOD lists DG14
+  or DG15 and the chip does not return it, clone detection fails: that is what a copied chip which
+  cannot answer CA/AA looks like.
 
 - **Trust list:** the German BSI CSCA master list (600+ certificates, 117 countries), fetched at build
   time. On the phone its signer must chain to a pinned German CSCA key, otherwise the list is
@@ -74,7 +81,7 @@ Requirements: JDK 17+, Android SDK (compileSdk 36), an NFC phone (Android 8+).
 
 ```bash
 cd android
-./gradlew :app:testDebugUnitTest   # JVM tests: PA chain, AA (RSA ISO 9796-2, ECDSA), MRZ TD1/TD3, master list
+./gradlew :app:testDebugUnitTest   # JVM tests: PA chain, AA (RSA ISO 9796-2, ECDSA), verdict, MRZ TD1/TD2/TD3, master list
 ./gradlew :app:assembleDebug       # first build downloads the BSI master list into assets/
 ./gradlew :app:assembleRelease     # signed only if ~/.config/chipid/keystore.properties exists
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -92,6 +99,7 @@ Apple Developer Program teams; a free personal team can build and run the app, b
 ```bash
 cd ios
 swift test --package-path ChipCore   # core tests on macOS: PA/AA against BouncyCastle-made vectors, BSI master list, MRZ, LDS
+swift test --package-path Vendor/NFCPassportReader   # secure-messaging response checks (ICAO 9303-11 vectors)
 xcodegen generate                     # creates ChipID.xcodeproj (not committed)
 open ChipID.xcodeproj                 # set your team, run on an iPhone
 ```

@@ -43,6 +43,9 @@ class MasterList(
             "b7d7c66d3eb51e4fbd47c7e637cf31ee50447e4dff11e61e1b536f26373c5590", // 2024, signs the 2028 list signer
         )
 
+        /** id-icao-cscaMasterList (ICAO 9303 part 12, 9). */
+        const val CSCA_MASTER_LIST_OID = "2.23.136.1.1.2"
+
         private val converter by lazy { JcaX509CertificateConverter().setProvider(Bc.provider) }
 
         fun parse(bytes: ByteArray, pinnedRoots: Set<String> = GERMAN_CSCA_PINS): MasterList {
@@ -63,7 +66,8 @@ class MasterList(
             }
 
             // The issuer may sit in the CMS certificate set or in the list itself; only a pinned key counts.
-            val trusted = valid && signerHolder != null && run {
+            // A signature over some other kind of content (a signed EF.SOD, say) is not a master list.
+            val trusted = valid && cms.signedContentTypeOID == CSCA_MASTER_LIST_OID && signerHolder != null && run {
                 val signerCert = converter.getCertificate(signerHolder)
                 val candidates = certs + embedded.map { converter.getCertificate(it) }
                 candidates.any { root ->
@@ -72,16 +76,17 @@ class MasterList(
                         runCatching { signerCert.verify(root.publicKey, Bc.provider) }.isSuccess
                 }
             }
-            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            val hash = sha256Hex(bytes)
             return MasterList(certs, valid, trusted, signerHolder?.subject?.toString(), hash)
         }
 
         /** Hash of the certificate's SubjectPublicKeyInfo exactly as encoded in the certificate. */
-        fun spkiSha256(cert: X509Certificate): String =
-            MessageDigest.getInstance("SHA-256").digest(X509CertificateHolder(cert.encoded).subjectPublicKeyInfo.encoded)
-                .joinToString("") { "%02x".format(it) }
+        fun spkiSha256(cert: X509Certificate): String = sha256Hex(X509CertificateHolder(cert.encoded).subjectPublicKeyInfo.encoded)
 
+        fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        /** "C" attribute, upper-cased: the BSI list spells AL, GB, RO and SI in lower case too. */
         fun country(p: X500Principal): String? =
-            Regex("""(?:^|,)\s*C=([A-Z]{2})""").find(p.getName(X500Principal.RFC2253))?.groupValues?.get(1)
+            Regex("""(?:^|,)\s*C=([A-Za-z]{2})(?=,|$)""").find(p.getName(X500Principal.RFC2253))?.groupValues?.get(1)?.uppercase()
     }
 }

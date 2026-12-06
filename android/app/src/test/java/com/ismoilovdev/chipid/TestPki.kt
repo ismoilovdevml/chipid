@@ -6,6 +6,7 @@ import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.asn1.x509.KeyUsage
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.math.BigInteger
@@ -35,6 +36,9 @@ object TestPki {
         issuerKey: PrivateKey,
         ca: Boolean,
         serial: Long = 1,
+        /** Adds subject and authority key identifiers (the latter from this key). */
+        issuerPublicKey: PublicKey? = null,
+        keyUsage: Int? = null,
     ): X509Certificate {
         val sigAlg = if (issuerKey.algorithm == "RSA") "SHA256withRSA" else "SHA256withECDSA"
         val builder = JcaX509v3CertificateBuilder(
@@ -44,8 +48,13 @@ object TestPki {
         builder.addExtension(Extension.basicConstraints, true, BasicConstraints(ca))
         builder.addExtension(
             Extension.keyUsage, true,
-            KeyUsage(if (ca) KeyUsage.keyCertSign or KeyUsage.cRLSign else KeyUsage.digitalSignature),
+            KeyUsage(keyUsage ?: if (ca) KeyUsage.keyCertSign or KeyUsage.cRLSign else KeyUsage.digitalSignature),
         )
+        if (issuerPublicKey != null) {
+            val ext = JcaX509ExtensionUtils()
+            builder.addExtension(Extension.subjectKeyIdentifier, false, ext.createSubjectKeyIdentifier(subjectKey))
+            builder.addExtension(Extension.authorityKeyIdentifier, false, ext.createAuthorityKeyIdentifier(issuerPublicKey))
+        }
         val signer = JcaContentSignerBuilder(sigAlg).setProvider(Bc.provider).build(issuerKey)
         return JcaX509CertificateConverter().setProvider(Bc.provider).getCertificate(builder.build(signer))
     }

@@ -27,6 +27,9 @@ public struct MasterList {
         "b7d7c66d3eb51e4fbd47c7e637cf31ee50447e4dff11e61e1b536f26373c5590", // 2024, signs the 2028 list signer
     ]
 
+    /// id-icao-cscaMasterList (ICAO 9303 part 12, 9).
+    public static let contentTypeOid = "2.23.136.1.1.2"
+
     public static func parse(_ bytes: [UInt8], pinnedRoots: Set<String> = germanCscaPins) throws -> MasterList {
         let cms = try SignedData.parse(bytes)
         let seq = try Tlv.parse(cms.content).0.children()
@@ -34,8 +37,9 @@ public struct MasterList {
         let certs = try seq[1].children().map { try Certificate(der: $0.encoded) }
 
         // The issuer may sit in the CMS certificate set or in the list itself; only a pinned key counts.
+        // A signature over some other kind of content (a signed EF.SOD, say) is not a master list.
         var trusted = false
-        if cms.signatureValid, let signer = cms.signer {
+        if cms.signatureValid, cms.contentType == contentTypeOid, let signer = cms.signer {
             trusted = (certs + cms.certificates).contains { root in
                 pinnedRoots.contains(root.spkiSha256) && signer.isIssued(byName: root) && signer.isSigned(by: root)
             }

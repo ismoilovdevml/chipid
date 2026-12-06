@@ -25,7 +25,7 @@ class MasterListTest {
     private val jp = TestPki.hierarchy("JP")
 
     /** A master list signed by [signer].dsc, whose issuer is [signer].csca (included in the list). */
-    private fun masterList(signer: TestPki.Hierarchy): ByteArray {
+    private fun masterList(signer: TestPki.Hierarchy, contentType: String = MasterList.CSCA_MASTER_LIST_OID): ByteArray {
         val certs = ASN1EncodableVector().apply {
             add(Certificate.getInstance(fr.csca.encoded))
             add(Certificate.getInstance(jp.csca.encoded))
@@ -39,7 +39,7 @@ class MasterListTest {
             )
             addCertificates(JcaCertStore(listOf(signer.dsc)))
         }
-        return gen.generate(CMSProcessableByteArray(ASN1ObjectIdentifier("2.23.136.1.1.2"), content), true).encoded
+        return gen.generate(CMSProcessableByteArray(ASN1ObjectIdentifier(contentType), content), true).encoded
     }
 
     @Test
@@ -63,6 +63,21 @@ class MasterListTest {
         assertFalse(ml.signerTrusted)
     }
 
+    @Test
+    fun pinnedSignatureOverOtherContentIsNotAMasterList() {
+        val de = TestPki.hierarchy("DE")
+        val ml = MasterList.parse(masterList(de, contentType = "1.2.840.113549.1.7.1"), pinnedRoots = setOf(MasterList.spkiSha256(de.csca)))
+        assertTrue(ml.signatureValid)
+        assertFalse(ml.signerTrusted)
+    }
+
+    @Test
+    fun countryIsReadInAnyCase() {
+        assertEquals("GB", MasterList.country(javax.security.auth.x500.X500Principal("CN=CSCA, O=UK, C=gb")))
+        assertEquals("UZ", MasterList.country(javax.security.auth.x500.X500Principal("C=UZ, O=GOV, CN=CSCA")))
+        assertEquals(null, MasterList.country(javax.security.auth.x500.X500Principal("CN=No Country")))
+    }
+
     /** Runs only when the fetched BSI list is present: real list, production pins. */
     @Test
     fun bundledBsiListChainsToPinnedGermanCsca() {
@@ -72,7 +87,10 @@ class MasterListTest {
         assertTrue(ml.signatureValid)
         assertTrue(ml.signerTrusted)
         assertTrue(ml.certificates.size > 500)
-        assertTrue(ml.countries().size > 100)
+        // Same counts as the iOS test: 117 countries once lower-case C= values (al, gb, ro, si) count.
+        assertEquals(609, ml.certificates.size)
+        assertEquals(117, ml.countries().size)
+        assertEquals(8, ml.byCountry("UZ").size)
         assertTrue(ml.byCountry("DE").isNotEmpty())
     }
 }

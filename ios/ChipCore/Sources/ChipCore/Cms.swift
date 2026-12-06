@@ -5,6 +5,8 @@ import OpenSSL
 /// is embedded. The signature is checked against that certificate only; whether the certificate
 /// itself is trustworthy is the caller's decision.
 struct SignedData {
+    /// eContentType as a dotted OID, e.g. 2.23.136.1.1.1 for an EF.SOD.
+    let contentType: String
     let content: [UInt8]
     /// All certificates embedded in the CMS structure.
     let certificates: [Certificate]
@@ -22,6 +24,7 @@ struct SignedData {
 
             guard let pp = CMS_get0_content(cms), let os = pp.pointee else { throw CryptoError("CMS has no encapsulated content") }
             let content = Array(UnsafeBufferPointer(start: ASN1_STRING_get0_data(os), count: Int(ASN1_STRING_length(os))))
+            let contentType = Oid.dotted(CMS_get0_eContentType(cms))
 
             var certs: [Certificate] = []
             if let stack = CMS_get1_certs(cms) {
@@ -53,7 +56,7 @@ struct SignedData {
             defer { BIO_free(out) }
             let ok = CMS_verify(cms, nil, nil, nil, out, UInt32(CMS_NO_SIGNER_CERT_VERIFY | CMS_BINARY)) == 1
             let error = ok ? nil : CryptoError("CMS signature does not verify").description
-            return SignedData(content: content, certificates: certs, signer: signer, signatureValid: ok,
+            return SignedData(contentType: contentType, content: content, certificates: certs, signer: signer, signatureValid: ok,
                               signatureAlgorithm: sigAlg, verifyError: error)
         }
     }
